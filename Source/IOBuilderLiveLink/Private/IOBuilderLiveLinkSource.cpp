@@ -10,7 +10,11 @@
 #include "Common/UdpSocketBuilder.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/RunnableThread.h"
+#include "IPAddress.h"
 #include "Json.h"
+#include "Misc/App.h"
+#include "Misc/QualifiedFrameTime.h"
+#include "Misc/Timecode.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 
@@ -31,7 +35,7 @@ DEFINE_LOG_CATEGORY(ModuleLog)
 
 #define RECV_BUFFER_SIZE 1024 * 1024
 
-FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint)
+FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint, FIPv4Address InInterfaceAddress, FIOBuilderLiveLinkAccept InAccept)
 : Client(nullptr)
 , Socket(nullptr)
 , SocketSubsystem(nullptr)
@@ -41,31 +45,48 @@ FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint)
 {
 	// defaults
 	DeviceEndpoint = InEndpoint;
+	InterfaceAddress = InInterfaceAddress;
+	Accept = InAccept;
 
 	SourceStatus = LOCTEXT("SourceStatus_DeviceNotFound", "Device Not Found");
 	SourceType = LOCTEXT("IOBuilderLiveLinkSourceType", "IO Builder LiveLink");
 	SourceMachineName = LOCTEXT("IOBuilderLiveLinkSourceMachineName", "localhost");
 
+	SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+
 	if (DeviceEndpoint.Address.IsMulticastAddress())
 	{
+		// Multicast sockets must bind to ANY: binding to a unicast adapter
+		// address filters out multicast-destined datagrams on some platforms.
+		// Loopback stays enabled so a sender on the same machine is received
+		// (on Windows IP_MULTICAST_LOOP acts on the receive path).
 		Socket = FUdpSocketBuilder(TEXT("IOBLLSOCKET"))
 			.AsNonBlocking()
 			.AsReusable()
+			.BoundToAddress(FIPv4Address::Any)
 			.BoundToPort(DeviceEndpoint.Port)
 			.WithReceiveBufferSize(RECV_BUFFER_SIZE)
+			.WithMulticastLoopback();
 
-			.BoundToAddress(FIPv4Address::Any)
-			.JoinedToGroup(DeviceEndpoint.Address)
-			.WithMulticastLoopback()
-			.WithMulticastTtl(2);
-
+		if ((Socket != nullptr) && !JoinMulticastGroup())
+		{
+			SocketSubsystem->DestroySocket(Socket);
+			Socket = nullptr;
+		}
 	}
 	else
 	{
+		// Unicast: 0.0.0.0 listens on every adapter, a concrete local
+		// adapter address restricts reception to that adapter. A selected
+		// adapter takes precedence over the address typed in the panel.
+		const FIPv4Address BindAddress = (InterfaceAddress == FIPv4Address::Any)
+			? DeviceEndpoint.Address
+			: InterfaceAddress;
+
 		Socket = FUdpSocketBuilder(TEXT("IOBLLSOCKET"))
 			.AsNonBlocking()
 			.AsReusable()
-			.BoundToAddress(DeviceEndpoint.Address)
+			.BoundToAddress(BindAddress)
 			.BoundToPort(DeviceEndpoint.Port)
 			.WithReceiveBufferSize(RECV_BUFFER_SIZE);
 	}
@@ -74,12 +95,102 @@ FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint)
 
 	if ((Socket != nullptr) && (Socket->GetSocketType() == SOCKTYPE_Datagram))
 	{
-		SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
-
 		Start();
 
 		SourceStatus = LOCTEXT("SourceStatus_Receiving", "Receiving");
 	}
+	else
+	{
+		UE_LOG(ModuleLog, Error, TEXT("IO Builder LiveLink - failed to open %s UDP socket on %s (for unicast the address must be 0.0.0.0 or a local adapter address)"),
+			DeviceEndpoint.Address.IsMulticastAddress() ? TEXT("multicast") : TEXT("unicast"),
+			*DeviceEndpoint.ToString());
+
+		SourceStatus = LOCTEXT("SourceStatus_SocketError", "Socket Error");
+	}
+}
+
+bool FIOBuilderLiveLinkSource::JoinMulticastGroup()
+{
+	TSharedRef<FInternetAddr> GroupAddr = SocketSubsystem->CreateInternetAddr();
+	GroupAddr->SetIp(DeviceEndpoint.Address.Value);
+	GroupAddr->SetPort(DeviceEndpoint.Port);
+
+	if (InterfaceAddress != FIPv4Address::Any)
+	{
+		TSharedRef<FInternetAddr> AdapterAddr = SocketSubsystem->CreateInternetAddr();
+		AdapterAddr->SetIp(InterfaceAddress.Value);
+
+		if (Socket->JoinMulticastGroup(*GroupAddr, *AdapterAddr))
+		{
+			UE_LOG(ModuleLog, Log, TEXT("IO Builder LiveLink - joined multicast group %s on adapter %s"),
+				*DeviceEndpoint.Address.ToString(), *InterfaceAddress.ToString());
+			return true;
+		}
+
+		UE_LOG(ModuleLog, Error, TEXT("IO Builder LiveLink - could not join multicast group %s on adapter %s"),
+			*DeviceEndpoint.Address.ToString(), *InterfaceAddress.ToString());
+		return false;
+	}
+
+	// Joining with an unspecified interface subscribes only on the adapter
+	// of the default route, which on multi-homed machines is often not the
+	// one carrying the stream - so the group is joined on every IPv4 adapter
+	// explicitly. Individual joins may fail on virtual or multicast-incapable
+	// adapters (VPN, host-only, APIPA); that is tolerated as long as at least
+	// one membership succeeds.
+	int32 JoinedCount = 0;
+	TSet<uint32> JoinedInterfaces;
+
+	TArray<TSharedPtr<FInternetAddr>> AdapterAddresses;
+	if (SocketSubsystem->GetLocalAdapterAddresses(AdapterAddresses))
+	{
+		for (const TSharedPtr<FInternetAddr>& AdapterAddr : AdapterAddresses)
+		{
+			if (!AdapterAddr.IsValid() || AdapterAddr->GetProtocolType() != FNetworkProtocolTypes::IPv4)
+			{
+				continue;
+			}
+
+			uint32 InterfaceIp = 0;
+			AdapterAddr->GetIp(InterfaceIp);
+			if ((InterfaceIp == 0) || JoinedInterfaces.Contains(InterfaceIp))
+			{
+				continue;
+			}
+			JoinedInterfaces.Add(InterfaceIp);
+
+			if (Socket->JoinMulticastGroup(*GroupAddr, *AdapterAddr))
+			{
+				++JoinedCount;
+				UE_LOG(ModuleLog, Log, TEXT("IO Builder LiveLink - joined multicast group %s on adapter %s"),
+					*DeviceEndpoint.Address.ToString(), *AdapterAddr->ToString(false));
+			}
+			else
+			{
+				UE_LOG(ModuleLog, Warning, TEXT("IO Builder LiveLink - could not join multicast group %s on adapter %s"),
+					*DeviceEndpoint.Address.ToString(), *AdapterAddr->ToString(false));
+			}
+		}
+	}
+
+	if (JoinedCount == 0)
+	{
+		// Adapter enumeration unavailable or every explicit join failed -
+		// fall back to a default-interface membership.
+		if (Socket->JoinMulticastGroup(*GroupAddr))
+		{
+			++JoinedCount;
+			UE_LOG(ModuleLog, Log, TEXT("IO Builder LiveLink - joined multicast group %s on the default adapter"),
+				*DeviceEndpoint.Address.ToString());
+		}
+		else
+		{
+			UE_LOG(ModuleLog, Error, TEXT("IO Builder LiveLink - failed to join multicast group %s on any adapter"),
+				*DeviceEndpoint.Address.ToString());
+		}
+	}
+
+	return JoinedCount > 0;
 }
 
 FIOBuilderLiveLinkSource::~FIOBuilderLiveLinkSource()
@@ -189,6 +300,67 @@ uint32 FIOBuilderLiveLinkSource::Run()
 	return 0;
 }
 
+// Maps a floating point rate to FFrameRate; NTSC-style fractional rates
+// (23.976 / 29.97 / 59.94) become x*1000/1001.
+static FFrameRate MakeFrameRate(double Fps)
+{
+	const double Rounded = FMath::RoundToDouble(Fps);
+	if (FMath::Abs(Fps - Rounded) > 0.01)
+	{
+		return FFrameRate((int32)FMath::RoundToDouble(Fps * 1.001) * 1000, 1001);
+	}
+	return FFrameRate((int32)Rounded, 1);
+}
+
+// Parses a subject's "tc" field: either a VITC-style object
+// {h,m,s,f,fps,drop_frame} as emitted by IO Builder, or an "HH:MM:SS:FF"
+// string. When the payload carries no frame rate the engine's timecode
+// rate is used.
+static bool TryParseTimecode(const TSharedPtr<FJsonObject>& SubjectObject, FQualifiedFrameTime& OutSceneTime)
+{
+	int32 Hours = 0;
+	int32 Minutes = 0;
+	int32 Seconds = 0;
+	int32 Frames = 0;
+	double Fps = 0.0;
+	bool bDropFrame = false;
+
+	const TSharedPtr<FJsonObject>* TcObject = nullptr;
+	FString TcString;
+
+	if (SubjectObject->TryGetObjectField(TEXT("tc"), TcObject) && TcObject->IsValid())
+	{
+		double Number = 0.0;
+		if ((*TcObject)->TryGetNumberField(TEXT("h"), Number)) Hours   = (int32)Number;
+		if ((*TcObject)->TryGetNumberField(TEXT("m"), Number)) Minutes = (int32)Number;
+		if ((*TcObject)->TryGetNumberField(TEXT("s"), Number)) Seconds = (int32)Number;
+		if ((*TcObject)->TryGetNumberField(TEXT("f"), Number)) Frames  = (int32)Number;
+		(*TcObject)->TryGetNumberField(TEXT("fps"), Fps);
+		(*TcObject)->TryGetBoolField(TEXT("drop_frame"), bDropFrame);
+	}
+	else if (SubjectObject->TryGetStringField(TEXT("tc"), TcString))
+	{
+		TArray<FString> Parts;
+		if (TcString.ParseIntoArray(Parts, TEXT(":"), false) != 4)
+		{
+			return false;
+		}
+		Hours   = FCString::Atoi(*Parts[0]);
+		Minutes = FCString::Atoi(*Parts[1]);
+		Seconds = FCString::Atoi(*Parts[2]);
+		Frames  = FCString::Atoi(*Parts[3]);
+	}
+	else
+	{
+		return false;
+	}
+
+	const FFrameRate Rate = (Fps > 0.0) ? MakeFrameRate(Fps) : FApp::GetTimecodeFrameRate();
+	const FTimecode Timecode(Hours, Minutes, Seconds, Frames, bDropFrame);
+	OutSceneTime = FQualifiedFrameTime(Timecode, Rate);
+	return true;
+}
+
 void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, const FGuid& InSourceGuid, const TArray<uint8>& ReceivedData)
 {
 	FString JsonString;
@@ -203,6 +375,24 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
 	{
 		return;
+	}
+
+	// The timecode arrives on the Camera subject only, but it stamps every
+	// subject pushed from the same datagram so all roles line up when the
+	// subjects are evaluated in Timecode mode.
+	bool bHasSceneTime = false;
+	FQualifiedFrameTime SceneTime;
+	if (Accept.bTimecode)
+	{
+		for (const TPair<FString, TSharedPtr<FJsonValue>>& JsonField : JsonObject->Values)
+		{
+			const TSharedPtr<FJsonObject> SubjectObject = JsonField.Value->AsObject();
+			if (SubjectObject.IsValid() && TryParseTimecode(SubjectObject, SceneTime))
+			{
+				bHasSceneTime = true;
+				break;
+			}
+		}
 	}
 
 	for (TPair<FString, TSharedPtr<FJsonValue>>& JsonField : JsonObject->Values)
@@ -234,15 +424,20 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 				// Static data is pushed only once (on subject creation).
 				// These fields are optional per-frame (e.g. fov/fl/f only
 				// arrive once a lens is connected, possibly after the
-				// stream started), so advertise full support
+				// stream started), so accepted groups advertise support
 				// unconditionally - an absent key just means "no update
-				// this tick", the standard LiveLink contract.
-				CameraData.bIsAspectRatioSupported = true;
-				CameraData.bIsFieldOfViewSupported = true;
-				CameraData.bIsFocalLengthSupported = true;
-				CameraData.bIsProjectionModeSupported = true;
-				CameraData.bIsApertureSupported = true;
-				CameraData.bIsFocusDistanceSupported = true;
+				// this tick", the standard LiveLink contract. Groups the
+				// user unchecked are advertised as unsupported so the
+				// LiveLink controllers leave those camera properties alone.
+				CameraData.bIsLocationSupported = Accept.bTransform;
+				CameraData.bIsRotationSupported = Accept.bTransform;
+				CameraData.bIsScaleSupported = Accept.bTransform;
+				CameraData.bIsAspectRatioSupported = Accept.bFovFocalLength;
+				CameraData.bIsFieldOfViewSupported = Accept.bFovFocalLength;
+				CameraData.bIsFocalLengthSupported = Accept.bFovFocalLength;
+				CameraData.bIsProjectionModeSupported = Accept.bFovFocalLength;
+				CameraData.bIsApertureSupported = Accept.bFocusAperture;
+				CameraData.bIsFocusDistanceSupported = Accept.bFocusAperture;
 
 				InClient->PushSubjectStaticData_AnyThread({ InSourceGuid, SubjectName }, ULiveLinkCameraRole::StaticClass(), MoveTemp(StaticDataStruct));
 				EncounteredSubjects.Add(SubjectName);
@@ -251,41 +446,61 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 			FLiveLinkFrameDataStruct FrameDataStruct(FLiveLinkCameraFrameData::StaticStruct());
 			FLiveLinkCameraFrameData& FrameData = *FrameDataStruct.Cast<FLiveLinkCameraFrameData>();
 
-			double x = 0.0, y = 0.0, z = 0.0, w = 1.0;
-			SubjectObject->TryGetNumberField(TEXT("tx"), x);
-			SubjectObject->TryGetNumberField(TEXT("ty"), y);
-			SubjectObject->TryGetNumberField(TEXT("tz"), z);
-			const FVector Translation(x, y, z);
+			if (Accept.bTransform)
+			{
+				double x = 0.0, y = 0.0, z = 0.0, w = 1.0;
+				SubjectObject->TryGetNumberField(TEXT("tx"), x);
+				SubjectObject->TryGetNumberField(TEXT("ty"), y);
+				SubjectObject->TryGetNumberField(TEXT("tz"), z);
+				const FVector Translation(x, y, z);
 
-			x = 0.0; y = 0.0; z = 0.0; w = 1.0;
-			SubjectObject->TryGetNumberField(TEXT("qx"), x);
-			SubjectObject->TryGetNumberField(TEXT("qy"), y);
-			SubjectObject->TryGetNumberField(TEXT("qz"), z);
-			SubjectObject->TryGetNumberField(TEXT("qw"), w);
-			const FQuat Quat(x, y, z, w);
+				x = 0.0; y = 0.0; z = 0.0; w = 1.0;
+				SubjectObject->TryGetNumberField(TEXT("qx"), x);
+				SubjectObject->TryGetNumberField(TEXT("qy"), y);
+				SubjectObject->TryGetNumberField(TEXT("qz"), z);
+				SubjectObject->TryGetNumberField(TEXT("qw"), w);
+				const FQuat Quat(x, y, z, w);
 
-			x = 1.0; y = 1.0; z = 1.0;
-			SubjectObject->TryGetNumberField(TEXT("sx"), x);
-			SubjectObject->TryGetNumberField(TEXT("sy"), y);
-			SubjectObject->TryGetNumberField(TEXT("sz"), z);
-			const FVector Scale(x, y, z);
+				x = 1.0; y = 1.0; z = 1.0;
+				SubjectObject->TryGetNumberField(TEXT("sx"), x);
+				SubjectObject->TryGetNumberField(TEXT("sy"), y);
+				SubjectObject->TryGetNumberField(TEXT("sz"), z);
+				const FVector Scale(x, y, z);
 
-			FrameData.Transform = FTransform(Quat, Translation, Scale);
+				FrameData.Transform = FTransform(Quat, Translation, Scale);
+			}
 
-			SubjectObject->TryGetNumberField(TEXT("ar"),  FrameData.AspectRatio);
-			SubjectObject->TryGetNumberField(TEXT("fov"), FrameData.FieldOfView);
-			SubjectObject->TryGetNumberField(TEXT("fl"),  FrameData.FocalLength);
-			SubjectObject->TryGetNumberField(TEXT("ap"),  FrameData.Aperture);
-			SubjectObject->TryGetNumberField(TEXT("f"),   FrameData.FocusDistance);
+			if (Accept.bFovFocalLength)
+			{
+				SubjectObject->TryGetNumberField(TEXT("ar"),  FrameData.AspectRatio);
+				SubjectObject->TryGetNumberField(TEXT("fov"), FrameData.FieldOfView);
+				SubjectObject->TryGetNumberField(TEXT("fl"),  FrameData.FocalLength);
 
-			bool bIsPerspective = true;
-			SubjectObject->TryGetBoolField(TEXT("prm"), bIsPerspective);
-			FrameData.ProjectionMode = bIsPerspective ? ELiveLinkCameraProjectionMode::Perspective : ELiveLinkCameraProjectionMode::Orthographic;
+				bool bIsPerspective = true;
+				SubjectObject->TryGetBoolField(TEXT("prm"), bIsPerspective);
+				FrameData.ProjectionMode = bIsPerspective ? ELiveLinkCameraProjectionMode::Perspective : ELiveLinkCameraProjectionMode::Orthographic;
+			}
+
+			if (Accept.bFocusAperture)
+			{
+				SubjectObject->TryGetNumberField(TEXT("ap"),  FrameData.Aperture);
+				SubjectObject->TryGetNumberField(TEXT("f"),   FrameData.FocusDistance);
+			}
+
+			if (bHasSceneTime)
+			{
+				FrameData.MetaData.SceneTime = SceneTime;
+			}
 
 			InClient->PushSubjectFrameData_AnyThread({ InSourceGuid, SubjectName }, MoveTemp(FrameDataStruct));
 		}
 		else if (Role == TEXT("Lens"))
 		{
+			if (!Accept.bLensSubjects)
+			{
+				continue;
+			}
+
 			if (bCreateSubject)
 			{
 				UE_LOG(ModuleLog, Warning, TEXT("Creating IOBuilder Lens Subject '%s'"), *JsonField.Key);
@@ -318,6 +533,11 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 			SubjectObject->TryGetNumberField(TEXT("fov"), LensFrame.Fov);
 			SubjectObject->TryGetNumberField(TEXT("fd"),  LensFrame.FocusDistance);
 			SubjectObject->TryGetNumberField(TEXT("ap"),  LensFrame.Aperture);
+
+			if (bHasSceneTime)
+			{
+				LensFrame.MetaData.SceneTime = SceneTime;
+			}
 
 			InClient->PushSubjectFrameData_AnyThread({ InSourceGuid, SubjectName }, MoveTemp(FrameDataStruct));
 		}

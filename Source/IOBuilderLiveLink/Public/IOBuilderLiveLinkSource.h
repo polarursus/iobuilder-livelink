@@ -8,6 +8,7 @@
 #include "HAL/ThreadSafeBool.h"
 #include "IMessageContext.h"
 #include "Interfaces/IPv4/IPv4Endpoint.h"
+#include "IOBuilderLiveLinkAccept.h"
 
 //enable logging step 1
 DECLARE_LOG_CATEGORY_EXTERN(ModuleLog, Log, All)
@@ -21,7 +22,11 @@ class FIOBuilderLiveLinkSource : public ILiveLinkSource, public FRunnable
 {
 public:
 
-	FIOBuilderLiveLinkSource(FIPv4Endpoint Endpoint);
+	// InterfaceAddress selects the network adapter to receive on;
+	// FIPv4Address::Any means every adapter. Accept filters which payload
+	// groups are applied to LiveLink.
+	FIOBuilderLiveLinkSource(FIPv4Endpoint Endpoint, FIPv4Address InterfaceAddress = FIPv4Address::Any,
+		FIOBuilderLiveLinkAccept Accept = FIOBuilderLiveLinkAccept());
 
 	virtual ~FIOBuilderLiveLinkSource();
 
@@ -55,6 +60,11 @@ private:
 	// Runs on the receiver thread - LiveLink push APIs are AnyThread-safe.
 	void HandleReceivedData(ILiveLinkClient* InClient, const FGuid& InSourceGuid, const TArray<uint8>& ReceivedData);
 
+	// Joins DeviceEndpoint's multicast group on the selected adapter, or -
+	// when no adapter was chosen - on every local IPv4 adapter with a
+	// default-adapter fallback. Returns false if no membership succeeded.
+	bool JoinMulticastGroup();
+
 	// Protects Client / SourceGuid which are written on the game thread
 	// (ReceiveClient) and read on the receiver thread (Run).
 	mutable FCriticalSection ClientCS;
@@ -70,6 +80,12 @@ private:
 	FText SourceStatus;
 
 	FIPv4Endpoint DeviceEndpoint;
+
+	// Adapter to receive on; FIPv4Address::Any = every adapter
+	FIPv4Address InterfaceAddress;
+
+	// Which payload groups are applied to LiveLink
+	FIOBuilderLiveLinkAccept Accept;
 
 	// Socket to receive data on
 	FSocket* Socket;
