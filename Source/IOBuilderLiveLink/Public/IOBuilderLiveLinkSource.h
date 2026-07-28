@@ -9,6 +9,7 @@
 #include "IMessageContext.h"
 #include "Interfaces/IPv4/IPv4Endpoint.h"
 #include "IOBuilderLiveLinkAccept.h"
+#include "IOBuilderLiveLinkSourceSettings.h"
 
 //enable logging step 1
 DECLARE_LOG_CATEGORY_EXTERN(ModuleLog, Log, All)
@@ -18,7 +19,7 @@ class FSocket;
 class ILiveLinkClient;
 class ISocketSubsystem;
 
-class FIOBuilderLiveLinkSource : public ILiveLinkSource, public FRunnable
+class FIOBuilderLiveLinkSource : public ILiveLinkSource, public FRunnable, public TSharedFromThis<FIOBuilderLiveLinkSource>
 {
 public:
 
@@ -81,11 +82,14 @@ private:
 	// current configuration. Game thread only.
 	void RestartReceiver();
 
-	// Syncs the source with its settings object: seeds a fresh settings
-	// object with the creation-time values, validates edited fields,
-	// applies the accept flags and reopens the socket when the connection
-	// fields changed. Game thread only.
-	void ApplySourceSettings(ULiveLinkSourceSettings* Settings);
+	// Copies the accept toggles out of the settings object and requests a
+	// static-data re-push. Game thread only.
+	void ApplyAcceptFromSettings();
+
+	// Validates the connection fields (invalid values revert to the live
+	// ones) and reopens the socket when they changed. Fired by the Apply
+	// Connection button and on preset load. Game thread only.
+	void ApplyConnectionFromSettings();
 
 	// Protects Client / SourceGuid / Accept which are written on the game
 	// thread and read on the receiver thread.
@@ -110,6 +114,9 @@ private:
 	// settings on the game thread, snapshotted per datagram on the
 	// receiver thread (guarded by ClientCS)
 	FIOBuilderLiveLinkAccept Accept;
+
+	// Settings object owned by the LiveLink client; game thread only
+	TWeakObjectPtr<UIOBuilderLiveLinkSourceSettings> SavedSourceSettings;
 
 	// Set when Accept changed: the receiver thread clears
 	// EncounteredSubjects so static data is re-pushed with fresh flags

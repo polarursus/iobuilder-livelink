@@ -241,16 +241,6 @@ TSubclassOf<ULiveLinkSourceSettings> FIOBuilderLiveLinkSource::GetSettingsClass(
 
 void FIOBuilderLiveLinkSource::InitializeSettings(ULiveLinkSourceSettings* Settings)
 {
-	ApplySourceSettings(Settings);
-}
-
-void FIOBuilderLiveLinkSource::OnSettingsChanged(ULiveLinkSourceSettings* Settings, const FPropertyChangedEvent& PropertyChangedEvent)
-{
-	ApplySourceSettings(Settings);
-}
-
-void FIOBuilderLiveLinkSource::ApplySourceSettings(ULiveLinkSourceSettings* Settings)
-{
 	UIOBuilderLiveLinkSourceSettings* SourceSettings = Cast<UIOBuilderLiveLinkSourceSettings>(Settings);
 	if (SourceSettings == nullptr)
 	{
@@ -259,16 +249,56 @@ void FIOBuilderLiveLinkSource::ApplySourceSettings(ULiveLinkSourceSettings* Sett
 		return;
 	}
 
+	SavedSourceSettings = SourceSettings;
+	SourceSettings->OnApplyConnection.BindSP(AsShared(), &FIOBuilderLiveLinkSource::ApplyConnectionFromSettings);
+
 	// A fresh settings object has an empty IP: seed it with the values the
 	// source was created with so the panel shows the live configuration.
 	if (SourceSettings->IPAddress.IsEmpty())
 	{
 		SourceSettings->IPAddress = DeviceEndpoint.Address.ToString();
 		SourceSettings->Port = DeviceEndpoint.Port;
-		SourceSettings->Adapter = (InterfaceAddress == FIPv4Address::Any) ? FString() : InterfaceAddress.ToString();
+		SourceSettings->Adapter = (InterfaceAddress == FIPv4Address::Any)
+			? UIOBuilderLiveLinkSourceSettings::AllAdaptersOption
+			: InterfaceAddress.ToString();
 	}
 
-	// Validate the edited fields; invalid text reverts to the live values.
+	ApplyAcceptFromSettings();
+	ApplyConnectionFromSettings();
+}
+
+void FIOBuilderLiveLinkSource::OnSettingsChanged(ULiveLinkSourceSettings* Settings, const FPropertyChangedEvent& PropertyChangedEvent)
+{
+	// Accept toggles apply immediately; the connection fields wait for the
+	// Apply Connection button so half-edited addresses never restart the
+	// receiver.
+	ApplyAcceptFromSettings();
+}
+
+void FIOBuilderLiveLinkSource::ApplyAcceptFromSettings()
+{
+	UIOBuilderLiveLinkSourceSettings* SourceSettings = SavedSourceSettings.Get();
+	if (SourceSettings == nullptr)
+	{
+		return;
+	}
+
+	{
+		FScopeLock Lock(&ClientCS);
+		Accept = SourceSettings->ToAccept();
+	}
+	bResubmitStaticData = true;
+}
+
+void FIOBuilderLiveLinkSource::ApplyConnectionFromSettings()
+{
+	UIOBuilderLiveLinkSourceSettings* SourceSettings = SavedSourceSettings.Get();
+	if (SourceSettings == nullptr)
+	{
+		return;
+	}
+
+	// Validate the edited fields; invalid values revert to the live ones.
 	FIPv4Address NewAddress = DeviceEndpoint.Address;
 	if (!FIPv4Address::Parse(SourceSettings->IPAddress, NewAddress))
 	{
@@ -280,17 +310,17 @@ void FIOBuilderLiveLinkSource::ApplySourceSettings(ULiveLinkSourceSettings* Sett
 	const uint16 NewPort = (uint16)SourceSettings->Port;
 
 	FIPv4Address NewAdapter = FIPv4Address::Any;
-	if (!SourceSettings->Adapter.IsEmpty() && !FIPv4Address::Parse(SourceSettings->Adapter, NewAdapter))
+	if (SourceSettings->Adapter.IsEmpty() || (SourceSettings->Adapter == UIOBuilderLiveLinkSourceSettings::AllAdaptersOption))
 	{
-		SourceSettings->Adapter = (InterfaceAddress == FIPv4Address::Any) ? FString() : InterfaceAddress.ToString();
+		NewAdapter = FIPv4Address::Any;
+	}
+	else if (!FIPv4Address::Parse(SourceSettings->Adapter, NewAdapter))
+	{
+		SourceSettings->Adapter = (InterfaceAddress == FIPv4Address::Any)
+			? UIOBuilderLiveLinkSourceSettings::AllAdaptersOption
+			: InterfaceAddress.ToString();
 		NewAdapter = InterfaceAddress;
 	}
-
-	{
-		FScopeLock Lock(&ClientCS);
-		Accept = SourceSettings->ToAccept();
-	}
-	bResubmitStaticData = true;
 
 	const FIPv4Endpoint NewEndpoint(NewAddress, NewPort);
 	if ((NewEndpoint != DeviceEndpoint) || (NewAdapter != InterfaceAddress))

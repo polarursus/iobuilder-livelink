@@ -8,9 +8,9 @@
 #include "IOBuilderLiveLinkSourceSettings.generated.h"
 
 // Editable after source creation: LiveLink window -> select the source ->
-// details panel. Changes apply immediately to the running source (the
-// socket is reopened when the connection fields change) and are stored in
-// LiveLink presets.
+// details panel. Accept toggles apply immediately; connection fields take
+// effect when the Apply Connection button is pressed (the socket is then
+// reopened). Stored in LiveLink presets.
 UCLASS()
 class IOBUILDERLIVELINK_API UIOBuilderLiveLinkSourceSettings : public ULiveLinkSourceSettings
 {
@@ -26,9 +26,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Connection", meta = (ClampMin = 1, ClampMax = 65535))
 	int32 Port = 33000;
 
-	// IP address of the network adapter to receive on; empty = every adapter
-	UPROPERTY(EditAnywhere, Category = "Connection", meta = (DisplayName = "Adapter"))
+	// Network adapter to receive on
+	UPROPERTY(EditAnywhere, Category = "Connection", meta = (DisplayName = "Adapter", GetOptions = "GetAdapterOptions"))
 	FString Adapter;
+
+	// Reopens the socket with the connection fields above.
+	UFUNCTION(CallInEditor, Category = "Connection", meta = (DisplayName = "Apply Connection"))
+	void ApplyConnection() { OnApplyConnection.ExecuteIfBound(); }
 
 	// Apply position / rotation / scale
 	UPROPERTY(EditAnywhere, Category = "Accept from IO Builder", meta = (DisplayName = "Transform"))
@@ -49,6 +53,19 @@ public:
 	// Process "Lens" role subjects (distortion / intrinsics)
 	UPROPERTY(EditAnywhere, Category = "Accept from IO Builder", meta = (DisplayName = "Lens (Distortion)"))
 	bool bAcceptLensSubjects = true;
+
+	// Dropdown value meaning "receive on every adapter"
+	static const FString AllAdaptersOption;
+
+	// Bound by the owning source; fired by the Apply Connection button.
+	FSimpleDelegate OnApplyConnection;
+
+	// Options for the Adapter dropdown: "All adapters" + local IPv4 adapters.
+	UFUNCTION()
+	TArray<FString> GetAdapterOptions() const;
+
+	// Deduplicated IPv4 addresses of the local adapters.
+	static TArray<FString> GetLocalAdapterIps();
 
 	FIOBuilderLiveLinkAccept ToAccept() const
 	{

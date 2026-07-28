@@ -2,8 +2,7 @@
 
 #include "SIOBuilderLiveLinkSourceFactory.h"
 #include "Interfaces/IPv4/IPv4Endpoint.h"
-#include "IPAddress.h"
-#include "SocketSubsystem.h"
+#include "IOBuilderLiveLinkSourceSettings.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/SlateColor.h"
 #include "Widgets/SBoxPanel.h"
@@ -25,31 +24,10 @@ void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 {
 	OkClicked = Args._OnOkClicked;
 
-	AdapterOptions.Add(MakeShared<FString>(TEXT("All adapters")));
-	if (ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
+	AdapterOptions.Add(MakeShared<FString>(UIOBuilderLiveLinkSourceSettings::AllAdaptersOption));
+	for (const FString& AdapterIp : UIOBuilderLiveLinkSourceSettings::GetLocalAdapterIps())
 	{
-		TArray<TSharedPtr<FInternetAddr>> AdapterAddresses;
-		if (SocketSubsystem->GetLocalAdapterAddresses(AdapterAddresses))
-		{
-			TSet<uint32> SeenIps;
-			for (const TSharedPtr<FInternetAddr>& AdapterAddr : AdapterAddresses)
-			{
-				if (!AdapterAddr.IsValid() || AdapterAddr->GetProtocolType() != FNetworkProtocolTypes::IPv4)
-				{
-					continue;
-				}
-
-				uint32 Ip = 0;
-				AdapterAddr->GetIp(Ip);
-				if ((Ip == 0) || SeenIps.Contains(Ip))
-				{
-					continue;
-				}
-				SeenIps.Add(Ip);
-
-				AdapterOptions.Add(MakeShared<FString>(AdapterAddr->ToString(false)));
-			}
-		}
+		AdapterOptions.Add(MakeShared<FString>(AdapterIp));
 	}
 	SelectedAdapterOption = AdapterOptions[0];
 
