@@ -26,16 +26,9 @@ struct FIOBuilderLiveLinkAccept
 	// "Lens" role subjects (distortion/intrinsics)
 	bool bLensSubjects = true;
 
-	bool AllEnabled() const
-	{
-		return bTransform && bFovFocalLength && bFocusAperture && bTimecode && bLensSubjects;
-	}
-
-	// Connection-string form: empty when everything is accepted, otherwise
-	// "#accept=<key,key,...>" listing the enabled groups.
-	FString ToConnectionStringSuffix() const;
-
-	// Parses the part after '#' (e.g. "accept=transform,fov"); anything
-	// unrecognized falls back to accepting everything.
+	// Parses the part after '#' in legacy connection strings
+	// (e.g. "accept=transform,fov"); anything unrecognized falls back to
+	// accepting everything. Current sources persist these flags in
+	// UIOBuilderLiveLinkSourceSettings instead.
 	static FIOBuilderLiveLinkAccept FromConnectionStringSuffix(const FString& Suffix);
 };

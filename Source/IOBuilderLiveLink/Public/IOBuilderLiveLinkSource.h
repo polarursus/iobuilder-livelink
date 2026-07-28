@@ -28,11 +28,18 @@ public:
 	FIOBuilderLiveLinkSource(FIPv4Endpoint Endpoint, FIPv4Address InterfaceAddress = FIPv4Address::Any,
 		FIOBuilderLiveLinkAccept Accept = FIOBuilderLiveLinkAccept());
 
+	// "IP:PORT" plus "@ADAPTER_IP" when a specific adapter is selected.
+	static FString BuildConnectionString(const FIPv4Endpoint& Endpoint, const FIPv4Address& InterfaceAddress);
+
 	virtual ~FIOBuilderLiveLinkSource();
 
 	// Begin ILiveLinkSource Interface
 
 	virtual void ReceiveClient(ILiveLinkClient* InClient, FGuid InSourceGuid) override;
+
+	virtual void InitializeSettings(ULiveLinkSourceSettings* Settings) override;
+	virtual TSubclassOf<ULiveLinkSourceSettings> GetSettingsClass() const override;
+	virtual void OnSettingsChanged(ULiveLinkSourceSettings* Settings, const FPropertyChangedEvent& PropertyChangedEvent) override;
 
 	virtual bool IsSourceStillValid() const override;
 
@@ -60,13 +67,28 @@ private:
 	// Runs on the receiver thread - LiveLink push APIs are AnyThread-safe.
 	void HandleReceivedData(ILiveLinkClient* InClient, const FGuid& InSourceGuid, const TArray<uint8>& ReceivedData);
 
+	// Opens the UDP socket for the current DeviceEndpoint/InterfaceAddress
+	// (multicast or unicast). Sets the error status and logs on failure.
+	// Must only run while the receiver thread is not running.
+	bool OpenSocket();
+
 	// Joins DeviceEndpoint's multicast group on the selected adapter, or -
 	// when no adapter was chosen - on every local IPv4 adapter with a
 	// default-adapter fallback. Returns false if no membership succeeded.
 	bool JoinMulticastGroup();
 
-	// Protects Client / SourceGuid which are written on the game thread
-	// (ReceiveClient) and read on the receiver thread (Run).
+	// Stops the receiver thread, closes the socket and reopens it with the
+	// current configuration. Game thread only.
+	void RestartReceiver();
+
+	// Syncs the source with its settings object: seeds a fresh settings
+	// object with the creation-time values, validates edited fields,
+	// applies the accept flags and reopens the socket when the connection
+	// fields changed. Game thread only.
+	void ApplySourceSettings(ULiveLinkSourceSettings* Settings);
+
+	// Protects Client / SourceGuid / Accept which are written on the game
+	// thread and read on the receiver thread.
 	mutable FCriticalSection ClientCS;
 	ILiveLinkClient* Client;
 
@@ -84,8 +106,14 @@ private:
 	// Adapter to receive on; FIPv4Address::Any = every adapter
 	FIPv4Address InterfaceAddress;
 
-	// Which payload groups are applied to LiveLink
+	// Which payload groups are applied to LiveLink; edited via the source
+	// settings on the game thread, snapshotted per datagram on the
+	// receiver thread (guarded by ClientCS)
 	FIOBuilderLiveLinkAccept Accept;
+
+	// Set when Accept changed: the receiver thread clears
+	// EncounteredSubjects so static data is re-pushed with fresh flags
+	FThreadSafeBool bResubmitStaticData;
 
 	// Socket to receive data on
 	FSocket* Socket;

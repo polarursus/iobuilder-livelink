@@ -6,10 +6,8 @@
 #include "SocketSubsystem.h"
 #include "Styling/CoreStyle.h"
 #include "Styling/SlateColor.h"
-#include "Styling/SlateTypes.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Input/SButton.h"
-#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/STextComboBox.h"
 #include "Widgets/Layout/SBox.h"
@@ -17,13 +15,15 @@
 
 #define LOCTEXT_NAMESPACE "IOBuilderLiveLinkSourceEditor"
 
+namespace
+{
+	const TCHAR* GDefaultIp = TEXT("0.0.0.0");
+	const TCHAR* GDefaultPort = TEXT("33000");
+}
+
 void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 {
 	OkClicked = Args._OnOkClicked;
-
-	FIPv4Endpoint Endpoint;
-	Endpoint.Address = FIPv4Address::Any;
-	Endpoint.Port = 33000;
 
 	AdapterOptions.Add(MakeShared<FString>(TEXT("All adapters")));
 	if (ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
@@ -53,53 +53,6 @@ void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 	}
 	SelectedAdapterOption = AdapterOptions[0];
 
-	struct FAcceptOption
-	{
-		FText Label;
-		bool FIOBuilderLiveLinkAccept::* Flag;
-	};
-	const FAcceptOption AcceptCheckboxes[] =
-	{
-		{ LOCTEXT("AcceptTransform", "Transform"),          &FIOBuilderLiveLinkAccept::bTransform },
-		{ LOCTEXT("AcceptFov",       "FOV / Focal Length"), &FIOBuilderLiveLinkAccept::bFovFocalLength },
-		{ LOCTEXT("AcceptFocus",     "Focus / Aperture"),   &FIOBuilderLiveLinkAccept::bFocusAperture },
-		{ LOCTEXT("AcceptTimecode",  "Timecode"),           &FIOBuilderLiveLinkAccept::bTimecode },
-		{ LOCTEXT("AcceptLens",      "Lens (distortion)"),  &FIOBuilderLiveLinkAccept::bLensSubjects },
-	};
-
-	TSharedRef<SVerticalBox> AcceptBox = SNew(SVerticalBox);
-	AcceptBox->AddSlot()
-		.AutoHeight()
-		.Padding(0.0f, 6.0f, 0.0f, 2.0f)
-		[
-			SNew(STextBlock)
-			.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-			.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
-			.Text(LOCTEXT("AcceptHeading", "Accept from IO Builder"))
-		];
-	for (const FAcceptOption& Option : AcceptCheckboxes)
-	{
-		bool FIOBuilderLiveLinkAccept::* Flag = Option.Flag;
-		AcceptBox->AddSlot()
-			.AutoHeight()
-			.Padding(0.0f, 2.0f, 0.0f, 0.0f)
-			[
-				SNew(SCheckBox)
-				.IsChecked_Lambda([this, Flag]()
-				{
-					return (Accept.*Flag) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-				})
-				.OnCheckStateChanged_Lambda([this, Flag](ECheckBoxState NewState)
-				{
-					Accept.*Flag = (NewState == ECheckBoxState::Checked);
-				})
-				[
-					SNew(STextBlock)
-					.Text(Option.Label)
-				]
-			];
-	}
-
 	ChildSlot
 	[
 		SNew(SBox)
@@ -112,18 +65,41 @@ void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
 				.FillWidth(0.5f)
 				[
 					SNew(STextBlock)
-					.Text(LOCTEXT("EndpointLabel", "IP Address:Port"))
+					.Text(LOCTEXT("IpLabel", "IP Address"))
 				]
 				+ SHorizontalBox::Slot()
 				.HAlign(HAlign_Fill)
 				.FillWidth(0.5f)
 				[
-					SAssignNew(EditabledText, SEditableTextBox)
-					.Text(FText::FromString(Endpoint.ToString()))
-					.OnTextCommitted(this, &SIOBuilderLiveLinkSourceFactory::OnEndpointChanged)
+					SAssignNew(IpTextBox, SEditableTextBox)
+					.Text(FText::FromString(GDefaultIp))
+					.OnTextCommitted(this, &SIOBuilderLiveLinkSourceFactory::OnIpCommitted)
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 4.0f, 0.0f, 0.0f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Center)
+				.FillWidth(0.5f)
+				[
+					SNew(STextBlock)
+					.Text(LOCTEXT("PortLabel", "Port"))
+				]
+				+ SHorizontalBox::Slot()
+				.HAlign(HAlign_Fill)
+				.FillWidth(0.5f)
+				[
+					SAssignNew(PortTextBox, SEditableTextBox)
+					.Text(FText::FromString(GDefaultPort))
+					.OnTextCommitted(this, &SIOBuilderLiveLinkSourceFactory::OnPortCommitted)
 				]
 			]
 			+ SVerticalBox::Slot()
@@ -151,11 +127,6 @@ void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 			]
 			+ SVerticalBox::Slot()
 			.AutoHeight()
-			[
-				AcceptBox
-			]
-			+ SVerticalBox::Slot()
-			.AutoHeight()
 			.Padding(0.0f, 4.0f)
 			[
 				SNew(STextBlock)
@@ -163,8 +134,9 @@ void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
 				.Text(LOCTEXT("EndpointHint",
-					"Unicast or multicast address may be entered. Multicast range: 224.0.0.0 - 239.255.255.255.\n"
-					"Adapter selects the network card to receive on; All adapters listens on every card and joins multicast groups on each of them."))
+					"Unicast or multicast IP may be entered. Multicast range: 224.0.0.0 - 239.255.255.255.\n"
+					"Adapter selects the network card to receive on; All adapters listens on every card.\n"
+					"Everything - including which data is applied - can be changed later in the source's details panel."))
 			]
 			+ SVerticalBox::Slot()
 			.HAlign(HAlign_Right)
@@ -181,17 +153,32 @@ void SIOBuilderLiveLinkSourceFactory::Construct(const FArguments& Args)
 	];
 }
 
-void SIOBuilderLiveLinkSourceFactory::OnEndpointChanged(const FText& NewValue, ETextCommit::Type)
+void SIOBuilderLiveLinkSourceFactory::OnIpCommitted(const FText& NewValue, ETextCommit::Type)
 {
-	TSharedPtr<SEditableTextBox> EditabledTextPin = EditabledText.Pin();
-	if (EditabledTextPin.IsValid())
+	TSharedPtr<SEditableTextBox> IpPin = IpTextBox.Pin();
+	if (IpPin.IsValid())
 	{
-		FIPv4Endpoint Endpoint;
-		if (!FIPv4Endpoint::Parse(NewValue.ToString(), Endpoint))
+		FIPv4Address Address;
+		if (!FIPv4Address::Parse(NewValue.ToString(), Address))
 		{
-			Endpoint.Address = FIPv4Address::Any;
-			Endpoint.Port = 33000;
-			EditabledTextPin->SetText(FText::FromString(Endpoint.ToString()));
+			IpPin->SetText(FText::FromString(GDefaultIp));
+		}
+	}
+}
+
+void SIOBuilderLiveLinkSourceFactory::OnPortCommitted(const FText& NewValue, ETextCommit::Type)
+{
+	TSharedPtr<SEditableTextBox> PortPin = PortTextBox.Pin();
+	if (PortPin.IsValid())
+	{
+		const int32 Port = FCString::Atoi(*NewValue.ToString());
+		if ((Port < 1) || (Port > 65535))
+		{
+			PortPin->SetText(FText::FromString(GDefaultPort));
+		}
+		else
+		{
+			PortPin->SetText(FText::FromString(FString::FromInt(Port)));
 		}
 	}
 }
@@ -203,11 +190,13 @@ void SIOBuilderLiveLinkSourceFactory::OnAdapterChanged(TSharedPtr<FString> NewVa
 
 FReply SIOBuilderLiveLinkSourceFactory::OnOkClicked()
 {
-	TSharedPtr<SEditableTextBox> EditabledTextPin = EditabledText.Pin();
-	if (EditabledTextPin.IsValid())
+	TSharedPtr<SEditableTextBox> IpPin = IpTextBox.Pin();
+	TSharedPtr<SEditableTextBox> PortPin = PortTextBox.Pin();
+	if (IpPin.IsValid() && PortPin.IsValid())
 	{
-		FIPv4Endpoint Endpoint;
-		if (FIPv4Endpoint::Parse(EditabledTextPin->GetText().ToString(), Endpoint))
+		FIPv4Address Address;
+		const int32 Port = FCString::Atoi(*PortPin->GetText().ToString());
+		if (FIPv4Address::Parse(IpPin->GetText().ToString(), Address) && (Port >= 1) && (Port <= 65535))
 		{
 			FIPv4Address AdapterAddress = FIPv4Address::Any;
 			if (SelectedAdapterOption.IsValid() && (SelectedAdapterOption != AdapterOptions[0]))
@@ -218,7 +207,7 @@ FReply SIOBuilderLiveLinkSourceFactory::OnOkClicked()
 				}
 			}
 
-			OkClicked.ExecuteIfBound(Endpoint, AdapterAddress, Accept);
+			OkClicked.ExecuteIfBound(FIPv4Endpoint(Address, (uint16)Port), AdapterAddress);
 		}
 	}
 	return FReply::Handled();

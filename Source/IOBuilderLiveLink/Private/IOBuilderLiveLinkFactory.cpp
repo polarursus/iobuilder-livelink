@@ -1,5 +1,6 @@
 // Copyright 1998-2018 Epic Games, Inc. All Rights Reserved.
 #include "IOBuilderLiveLinkSourceFactory.h"
+#include "IOBuilderLiveLinkAccept.h"
 #include "IOBuilderLiveLinkSource.h"
 #include "SIOBuilderLiveLinkSourceFactory.h"
 
@@ -51,16 +52,11 @@ TSharedPtr<ILiveLinkSource> UIOBuilderLiveLinkSourceFactory::CreateSource(const 
 	return MakeShared<FIOBuilderLiveLinkSource>(DeviceEndPoint, AdapterAddress, Accept);
 }
 
-void UIOBuilderLiveLinkSourceFactory::OnOkClicked(FIPv4Endpoint InEndpoint, FIPv4Address InAdapterAddress, FIOBuilderLiveLinkAccept InAccept, FOnLiveLinkSourceCreated InOnLiveLinkSourceCreated) const
+void UIOBuilderLiveLinkSourceFactory::OnOkClicked(FIPv4Endpoint InEndpoint, FIPv4Address InAdapterAddress, FOnLiveLinkSourceCreated InOnLiveLinkSourceCreated) const
 {
-	FString ConnectionString = InEndpoint.ToString();
-	if (InAdapterAddress != FIPv4Address::Any)
-	{
-		ConnectionString += TEXT("@") + InAdapterAddress.ToString();
-	}
-	ConnectionString += InAccept.ToConnectionStringSuffix();
-
-	InOnLiveLinkSourceCreated.ExecuteIfBound(MakeShared<FIOBuilderLiveLinkSource>(InEndpoint, InAdapterAddress, InAccept), ConnectionString);
+	InOnLiveLinkSourceCreated.ExecuteIfBound(
+		MakeShared<FIOBuilderLiveLinkSource>(InEndpoint, InAdapterAddress),
+		FIOBuilderLiveLinkSource::BuildConnectionString(InEndpoint, InAdapterAddress));
 }
 
 #undef LOCTEXT_NAMESPACE

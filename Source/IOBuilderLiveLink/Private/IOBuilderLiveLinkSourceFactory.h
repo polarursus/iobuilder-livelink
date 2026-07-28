@@ -4,7 +4,6 @@
 
 #include "LiveLinkSourceFactory.h"
 #include "Interfaces/IPv4/IPv4Endpoint.h"
-#include "IOBuilderLiveLinkAccept.h"
 #include "IOBuilderLiveLinkSourceFactory.generated.h"
 
 class SIOBuilderLiveLinkSourceEditor;
@@ -23,5 +22,5 @@ public:
 	virtual TSharedPtr<SWidget> BuildCreationPanel(FOnLiveLinkSourceCreated OnLiveLinkSourceCreated) const override;
 	TSharedPtr<ILiveLinkSource> CreateSource(const FString& ConnectionString) const override;
 private:
-	void OnOkClicked(FIPv4Endpoint Endpoint, FIPv4Address AdapterAddress, FIOBuilderLiveLinkAccept Accept, FOnLiveLinkSourceCreated OnLiveLinkSourceCreated) const;
+	void OnOkClicked(FIPv4Endpoint Endpoint, FIPv4Address AdapterAddress, FOnLiveLinkSourceCreated OnLiveLinkSourceCreated) const;
 };

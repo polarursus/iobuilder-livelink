@@ -18,25 +18,6 @@ namespace
 	};
 }
 
-FString FIOBuilderLiveLinkAccept::ToConnectionStringSuffix() const
-{
-	if (AllEnabled())
-	{
-		return FString();
-	}
-
-	TArray<FString> Keys;
-	for (const FAcceptKey& Entry : GAcceptKeys)
-	{
-		if (this->*(Entry.Flag))
-		{
-			Keys.Add(Entry.Key);
-		}
-	}
-
-	return TEXT("#accept=") + FString::Join(Keys, TEXT(","));
-}
-
 FIOBuilderLiveLinkAccept FIOBuilderLiveLinkAccept::FromConnectionStringSuffix(const FString& Suffix)
 {
 	FIOBuilderLiveLinkAccept Accept;

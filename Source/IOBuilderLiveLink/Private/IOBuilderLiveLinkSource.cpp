@@ -2,6 +2,8 @@
 
 #include "IOBuilderLiveLinkSource.h"
 
+#include "IOBuilderLiveLinkSourceSettings.h"
+
 #include "ILiveLinkClient.h"
 #include "LiveLinkTypes.h"
 #include "Roles/LiveLinkAnimationRole.h"
@@ -53,7 +55,28 @@ FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint, FIP
 	SourceMachineName = LOCTEXT("IOBuilderLiveLinkSourceMachineName", "localhost");
 
 	SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+	RecvBuffer.SetNumUninitialized(RECV_BUFFER_SIZE);
 
+	if (OpenSocket())
+	{
+		Start();
+
+		SourceStatus = LOCTEXT("SourceStatus_Receiving", "Receiving");
+	}
+}
+
+FString FIOBuilderLiveLinkSource::BuildConnectionString(const FIPv4Endpoint& Endpoint, const FIPv4Address& InterfaceAddress)
+{
+	FString ConnectionString = Endpoint.ToString();
+	if (InterfaceAddress != FIPv4Address::Any)
+	{
+		ConnectionString += TEXT("@") + InterfaceAddress.ToString();
+	}
+	return ConnectionString;
+}
+
+bool FIOBuilderLiveLinkSource::OpenSocket()
+{
 	if (DeviceEndpoint.Address.IsMulticastAddress())
 	{
 		// Multicast sockets must bind to ANY: binding to a unicast adapter
@@ -91,22 +114,17 @@ FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint, FIP
 			.WithReceiveBufferSize(RECV_BUFFER_SIZE);
 	}
 
-	RecvBuffer.SetNumUninitialized(RECV_BUFFER_SIZE);
-
 	if ((Socket != nullptr) && (Socket->GetSocketType() == SOCKTYPE_Datagram))
 	{
-		Start();
-
-		SourceStatus = LOCTEXT("SourceStatus_Receiving", "Receiving");
+		return true;
 	}
-	else
-	{
-		UE_LOG(ModuleLog, Error, TEXT("IO Builder LiveLink - failed to open %s UDP socket on %s (for unicast the address must be 0.0.0.0 or a local adapter address)"),
-			DeviceEndpoint.Address.IsMulticastAddress() ? TEXT("multicast") : TEXT("unicast"),
-			*DeviceEndpoint.ToString());
 
-		SourceStatus = LOCTEXT("SourceStatus_SocketError", "Socket Error");
-	}
+	UE_LOG(ModuleLog, Error, TEXT("IO Builder LiveLink - failed to open %s UDP socket on %s (for unicast the address must be 0.0.0.0 or a local adapter address)"),
+		DeviceEndpoint.Address.IsMulticastAddress() ? TEXT("multicast") : TEXT("unicast"),
+		*DeviceEndpoint.ToString());
+
+	SourceStatus = LOCTEXT("SourceStatus_SocketError", "Socket Error");
+	return false;
 }
 
 bool FIOBuilderLiveLinkSource::JoinMulticastGroup()
@@ -214,6 +232,104 @@ void FIOBuilderLiveLinkSource::ReceiveClient(ILiveLinkClient* InClient, FGuid In
 	FScopeLock Lock(&ClientCS);
 	Client = InClient;
 	SourceGuid = InSourceGuid;
+}
+
+TSubclassOf<ULiveLinkSourceSettings> FIOBuilderLiveLinkSource::GetSettingsClass() const
+{
+	return UIOBuilderLiveLinkSourceSettings::StaticClass();
+}
+
+void FIOBuilderLiveLinkSource::InitializeSettings(ULiveLinkSourceSettings* Settings)
+{
+	ApplySourceSettings(Settings);
+}
+
+void FIOBuilderLiveLinkSource::OnSettingsChanged(ULiveLinkSourceSettings* Settings, const FPropertyChangedEvent& PropertyChangedEvent)
+{
+	ApplySourceSettings(Settings);
+}
+
+void FIOBuilderLiveLinkSource::ApplySourceSettings(ULiveLinkSourceSettings* Settings)
+{
+	UIOBuilderLiveLinkSourceSettings* SourceSettings = Cast<UIOBuilderLiveLinkSourceSettings>(Settings);
+	if (SourceSettings == nullptr)
+	{
+		// Preset saved by an older plugin version: it carries base-class
+		// settings, so the connection-string configuration stays in charge.
+		return;
+	}
+
+	// A fresh settings object has an empty IP: seed it with the values the
+	// source was created with so the panel shows the live configuration.
+	if (SourceSettings->IPAddress.IsEmpty())
+	{
+		SourceSettings->IPAddress = DeviceEndpoint.Address.ToString();
+		SourceSettings->Port = DeviceEndpoint.Port;
+		SourceSettings->Adapter = (InterfaceAddress == FIPv4Address::Any) ? FString() : InterfaceAddress.ToString();
+	}
+
+	// Validate the edited fields; invalid text reverts to the live values.
+	FIPv4Address NewAddress = DeviceEndpoint.Address;
+	if (!FIPv4Address::Parse(SourceSettings->IPAddress, NewAddress))
+	{
+		SourceSettings->IPAddress = DeviceEndpoint.Address.ToString();
+		NewAddress = DeviceEndpoint.Address;
+	}
+
+	SourceSettings->Port = FMath::Clamp(SourceSettings->Port, 1, 65535);
+	const uint16 NewPort = (uint16)SourceSettings->Port;
+
+	FIPv4Address NewAdapter = FIPv4Address::Any;
+	if (!SourceSettings->Adapter.IsEmpty() && !FIPv4Address::Parse(SourceSettings->Adapter, NewAdapter))
+	{
+		SourceSettings->Adapter = (InterfaceAddress == FIPv4Address::Any) ? FString() : InterfaceAddress.ToString();
+		NewAdapter = InterfaceAddress;
+	}
+
+	{
+		FScopeLock Lock(&ClientCS);
+		Accept = SourceSettings->ToAccept();
+	}
+	bResubmitStaticData = true;
+
+	const FIPv4Endpoint NewEndpoint(NewAddress, NewPort);
+	if ((NewEndpoint != DeviceEndpoint) || (NewAdapter != InterfaceAddress))
+	{
+		DeviceEndpoint = NewEndpoint;
+		InterfaceAddress = NewAdapter;
+		SourceSettings->ConnectionString = BuildConnectionString(DeviceEndpoint, InterfaceAddress);
+		RestartReceiver();
+	}
+}
+
+void FIOBuilderLiveLinkSource::RestartReceiver()
+{
+	Stopping = true;
+	if (Thread != nullptr)
+	{
+		Thread->WaitForCompletion();
+		delete Thread;
+		Thread = nullptr;
+	}
+	if (Socket != nullptr)
+	{
+		Socket->Close();
+		SocketSubsystem->DestroySocket(Socket);
+		Socket = nullptr;
+	}
+
+	// The receiver thread is gone at this point, so the subject bookkeeping
+	// may be reset here: subjects get re-created (and their static data
+	// re-pushed) on the first datagram from the new socket.
+	EncounteredSubjects.Empty();
+	Stopping = false;
+
+	if (OpenSocket())
+	{
+		Start();
+
+		SourceStatus = LOCTEXT("SourceStatus_Receiving", "Receiving");
+	}
 }
 
 
@@ -377,12 +493,28 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 		return;
 	}
 
+	// Accept is edited from the source settings on the game thread; take a
+	// per-datagram snapshot so one datagram is processed consistently.
+	FIOBuilderLiveLinkAccept LocalAccept;
+	{
+		FScopeLock Lock(&ClientCS);
+		LocalAccept = Accept;
+	}
+
+	if (bResubmitStaticData.AtomicSet(false))
+	{
+		// Re-push static data so the support flags reflect the new accept
+		// settings; LiveLink resets a subject when its static data arrives
+		// again.
+		EncounteredSubjects.Empty();
+	}
+
 	// The timecode arrives on the Camera subject only, but it stamps every
 	// subject pushed from the same datagram so all roles line up when the
 	// subjects are evaluated in Timecode mode.
 	bool bHasSceneTime = false;
 	FQualifiedFrameTime SceneTime;
-	if (Accept.bTimecode)
+	if (LocalAccept.bTimecode)
 	{
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& JsonField : JsonObject->Values)
 		{
@@ -429,15 +561,15 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 				// this tick", the standard LiveLink contract. Groups the
 				// user unchecked are advertised as unsupported so the
 				// LiveLink controllers leave those camera properties alone.
-				CameraData.bIsLocationSupported = Accept.bTransform;
-				CameraData.bIsRotationSupported = Accept.bTransform;
-				CameraData.bIsScaleSupported = Accept.bTransform;
-				CameraData.bIsAspectRatioSupported = Accept.bFovFocalLength;
-				CameraData.bIsFieldOfViewSupported = Accept.bFovFocalLength;
-				CameraData.bIsFocalLengthSupported = Accept.bFovFocalLength;
-				CameraData.bIsProjectionModeSupported = Accept.bFovFocalLength;
-				CameraData.bIsApertureSupported = Accept.bFocusAperture;
-				CameraData.bIsFocusDistanceSupported = Accept.bFocusAperture;
+				CameraData.bIsLocationSupported = LocalAccept.bTransform;
+				CameraData.bIsRotationSupported = LocalAccept.bTransform;
+				CameraData.bIsScaleSupported = LocalAccept.bTransform;
+				CameraData.bIsAspectRatioSupported = LocalAccept.bFovFocalLength;
+				CameraData.bIsFieldOfViewSupported = LocalAccept.bFovFocalLength;
+				CameraData.bIsFocalLengthSupported = LocalAccept.bFovFocalLength;
+				CameraData.bIsProjectionModeSupported = LocalAccept.bFovFocalLength;
+				CameraData.bIsApertureSupported = LocalAccept.bFocusAperture;
+				CameraData.bIsFocusDistanceSupported = LocalAccept.bFocusAperture;
 
 				InClient->PushSubjectStaticData_AnyThread({ InSourceGuid, SubjectName }, ULiveLinkCameraRole::StaticClass(), MoveTemp(StaticDataStruct));
 				EncounteredSubjects.Add(SubjectName);
@@ -446,7 +578,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 			FLiveLinkFrameDataStruct FrameDataStruct(FLiveLinkCameraFrameData::StaticStruct());
 			FLiveLinkCameraFrameData& FrameData = *FrameDataStruct.Cast<FLiveLinkCameraFrameData>();
 
-			if (Accept.bTransform)
+			if (LocalAccept.bTransform)
 			{
 				double x = 0.0, y = 0.0, z = 0.0, w = 1.0;
 				SubjectObject->TryGetNumberField(TEXT("tx"), x);
@@ -470,7 +602,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 				FrameData.Transform = FTransform(Quat, Translation, Scale);
 			}
 
-			if (Accept.bFovFocalLength)
+			if (LocalAccept.bFovFocalLength)
 			{
 				SubjectObject->TryGetNumberField(TEXT("ar"),  FrameData.AspectRatio);
 				SubjectObject->TryGetNumberField(TEXT("fov"), FrameData.FieldOfView);
@@ -481,7 +613,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 				FrameData.ProjectionMode = bIsPerspective ? ELiveLinkCameraProjectionMode::Perspective : ELiveLinkCameraProjectionMode::Orthographic;
 			}
 
-			if (Accept.bFocusAperture)
+			if (LocalAccept.bFocusAperture)
 			{
 				SubjectObject->TryGetNumberField(TEXT("ap"),  FrameData.Aperture);
 				SubjectObject->TryGetNumberField(TEXT("f"),   FrameData.FocusDistance);
@@ -496,7 +628,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 		}
 		else if (Role == TEXT("Lens"))
 		{
-			if (!Accept.bLensSubjects)
+			if (!LocalAccept.bLensSubjects)
 			{
 				continue;
 			}
