@@ -115,8 +115,15 @@ private:
 	// receiver thread (guarded by ClientCS)
 	FIOBuilderLiveLinkAccept Accept;
 
-	// Settings object owned by the LiveLink client; game thread only
+	// Settings object owned by the LiveLink client; written on the game
+	// thread, copied on the receiver thread for the live readout
+	// (guarded by ClientCS)
 	TWeakObjectPtr<UIOBuilderLiveLinkSourceSettings> SavedSourceSettings;
+
+	// Live readout throttling and rate counters; receiver thread only
+	double LastLiveDataPushTime = 0.0;
+	int32 LivePacketCount = 0;
+	int64 LiveByteCount = 0;
 
 	// Set when Accept changed: the receiver thread clears
 	// EncounteredSubjects so static data is re-pushed with fresh flags

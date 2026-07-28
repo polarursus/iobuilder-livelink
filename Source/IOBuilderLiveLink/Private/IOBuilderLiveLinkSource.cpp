@@ -9,6 +9,7 @@
 #include "Roles/LiveLinkAnimationRole.h"
 #include "Roles/LiveLinkAnimationTypes.h"
 
+#include "Async/Async.h"
 #include "Common/UdpSocketBuilder.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/RunnableThread.h"
@@ -56,6 +57,7 @@ FIOBuilderLiveLinkSource::FIOBuilderLiveLinkSource(FIPv4Endpoint InEndpoint, FIP
 
 	SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
 	RecvBuffer.SetNumUninitialized(RECV_BUFFER_SIZE);
+	LastLiveDataPushTime = FPlatformTime::Seconds();
 
 	if (OpenSocket())
 	{
@@ -249,7 +251,10 @@ void FIOBuilderLiveLinkSource::InitializeSettings(ULiveLinkSourceSettings* Setti
 		return;
 	}
 
-	SavedSourceSettings = SourceSettings;
+	{
+		FScopeLock Lock(&ClientCS);
+		SavedSourceSettings = SourceSettings;
+	}
 	SourceSettings->OnApplyConnection.BindSP(AsShared(), &FIOBuilderLiveLinkSource::ApplyConnectionFromSettings);
 
 	// A fresh settings object has an empty IP: seed it with the values the
@@ -509,6 +514,20 @@ static bool TryParseTimecode(const TSharedPtr<FJsonObject>& SubjectObject, FQual
 
 void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, const FGuid& InSourceGuid, const TArray<uint8>& ReceivedData)
 {
+	++LivePacketCount;
+	LiveByteCount += ReceivedData.Num();
+	const double NowSeconds = FPlatformTime::Seconds();
+
+	// The live readout on the settings panel is refreshed at most 10x per
+	// second; between pushes only the two counters above are touched.
+	const bool bPushLiveData = (NowSeconds - LastLiveDataPushTime) >= 0.1;
+	FString LiveSubjects;
+	FString LivePosition;
+	FString LiveRotation;
+	FString LiveOptics;
+	FString LiveTimecode;
+	FString LiveLens;
+
 	FString JsonString;
 	JsonString.Empty(ReceivedData.Num());
 	for (const uint8 Byte : ReceivedData)
@@ -571,6 +590,72 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 		{
 			UE_LOG(ModuleLog, Error, TEXT("IO Builder LiveLink - 'Role' field is missing on subject '%s'"), *JsonField.Key);
 			continue;
+		}
+
+		// Live readout: shows the raw payload of this datagram, independent
+		// of the accept toggles, so filtered-out data stays visible too.
+		if (bPushLiveData)
+		{
+			if (!LiveSubjects.IsEmpty())
+			{
+				LiveSubjects += TEXT(", ");
+			}
+			LiveSubjects += FString::Printf(TEXT("%s (%s)"), *JsonField.Key, *Role);
+
+			if (Role == TEXT("Camera"))
+			{
+				double tx = 0.0, ty = 0.0, tz = 0.0, qx = 0.0, qy = 0.0, qz = 0.0, qw = 1.0;
+				SubjectObject->TryGetNumberField(TEXT("tx"), tx);
+				SubjectObject->TryGetNumberField(TEXT("ty"), ty);
+				SubjectObject->TryGetNumberField(TEXT("tz"), tz);
+				SubjectObject->TryGetNumberField(TEXT("qx"), qx);
+				SubjectObject->TryGetNumberField(TEXT("qy"), qy);
+				SubjectObject->TryGetNumberField(TEXT("qz"), qz);
+				SubjectObject->TryGetNumberField(TEXT("qw"), qw);
+				LivePosition = FString::Printf(TEXT("X=%.1f  Y=%.1f  Z=%.1f cm"), tx, ty, tz);
+				const FRotator Rotator = FQuat(qx, qy, qz, qw).Rotator();
+				LiveRotation = FString::Printf(TEXT("Pitch=%.1f  Yaw=%.1f  Roll=%.1f"), Rotator.Pitch, Rotator.Yaw, Rotator.Roll);
+
+				double Value = 0.0;
+				TArray<FString> OpticsParts;
+				if (SubjectObject->TryGetNumberField(TEXT("fov"), Value))
+				{
+					OpticsParts.Add(FString::Printf(TEXT("FOV=%.2f"), Value));
+				}
+				if (SubjectObject->TryGetNumberField(TEXT("fl"), Value))
+				{
+					OpticsParts.Add(FString::Printf(TEXT("FL=%.2f mm"), Value));
+				}
+				if (SubjectObject->TryGetNumberField(TEXT("f"), Value))
+				{
+					OpticsParts.Add(FString::Printf(TEXT("Focus=%.1f cm"), Value));
+				}
+				if (SubjectObject->TryGetNumberField(TEXT("ap"), Value))
+				{
+					OpticsParts.Add(FString::Printf(TEXT("Aperture=%.2f"), Value));
+				}
+				LiveOptics = OpticsParts.Num() ? FString::Join(OpticsParts, TEXT("  ")) : FString(TEXT("-"));
+
+				FQualifiedFrameTime LiveSceneTime;
+				if (TryParseTimecode(SubjectObject, LiveSceneTime))
+				{
+					LiveTimecode = FString::Printf(TEXT("%s  @ %.6g fps"),
+						*LiveSceneTime.ToTimecode().ToString(), LiveSceneTime.Rate.AsDecimal());
+				}
+			}
+			else if (Role == TEXT("Lens"))
+			{
+				double k1 = 0.0, k2 = 0.0, k3 = 0.0, p1 = 0.0, p2 = 0.0, cx = 0.0, cy = 0.0;
+				SubjectObject->TryGetNumberField(TEXT("k1"), k1);
+				SubjectObject->TryGetNumberField(TEXT("k2"), k2);
+				SubjectObject->TryGetNumberField(TEXT("k3"), k3);
+				SubjectObject->TryGetNumberField(TEXT("p1"), p1);
+				SubjectObject->TryGetNumberField(TEXT("p2"), p2);
+				SubjectObject->TryGetNumberField(TEXT("cx"), cx);
+				SubjectObject->TryGetNumberField(TEXT("cy"), cy);
+				LiveLens = FString::Printf(TEXT("K1=%.4f  K2=%.4f  K3=%.4f  P1=%.4f  P2=%.4f  Cx=%.3f  Cy=%.3f"),
+					k1, k2, k3, p1, p2, cx, cy);
+			}
 		}
 
 		const bool bCreateSubject = !EncounteredSubjects.Contains(SubjectName);
@@ -702,6 +787,49 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 			}
 
 			InClient->PushSubjectFrameData_AnyThread({ InSourceGuid, SubjectName }, MoveTemp(FrameDataStruct));
+		}
+	}
+
+	if (bPushLiveData)
+	{
+		const double Elapsed = FMath::Max(NowSeconds - LastLiveDataPushTime, 0.001);
+		FString LiveStatus = FString::Printf(TEXT("%.0f packets/s  |  %.1f KB/s"),
+			LivePacketCount / Elapsed, LiveByteCount / Elapsed / 1024.0);
+		LivePacketCount = 0;
+		LiveByteCount = 0;
+		LastLiveDataPushTime = NowSeconds;
+
+		TWeakObjectPtr<UIOBuilderLiveLinkSourceSettings> WeakSettings;
+		{
+			FScopeLock Lock(&ClientCS);
+			WeakSettings = SavedSourceSettings;
+		}
+
+		// UObject writes must happen on the game thread; the panel's rows
+		// pick up the new values on their own.
+		if (WeakSettings.IsValid())
+		{
+			AsyncTask(ENamedThreads::GameThread,
+				[WeakSettings,
+				 LiveStatus = MoveTemp(LiveStatus),
+				 LiveSubjects = MoveTemp(LiveSubjects),
+				 LivePosition = MoveTemp(LivePosition),
+				 LiveRotation = MoveTemp(LiveRotation),
+				 LiveOptics = MoveTemp(LiveOptics),
+				 LiveTimecode = MoveTemp(LiveTimecode),
+				 LiveLens = MoveTemp(LiveLens)]()
+				{
+					if (UIOBuilderLiveLinkSourceSettings* Settings = WeakSettings.Get())
+					{
+						Settings->LiveStatus = LiveStatus;
+						Settings->LiveSubjects = LiveSubjects;
+						Settings->LivePosition = LivePosition;
+						Settings->LiveRotation = LiveRotation;
+						Settings->LiveOptics = LiveOptics;
+						Settings->LiveTimecode = LiveTimecode;
+						Settings->LiveLens = LiveLens;
+					}
+				});
 		}
 	}
 }

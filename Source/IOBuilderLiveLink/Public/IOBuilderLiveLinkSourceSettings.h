@@ -54,6 +54,31 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Accept from IO Builder", meta = (DisplayName = "Lens (Distortion)"))
 	bool bAcceptLensSubjects = true;
 
+	// Read-only realtime readout of the incoming stream, refreshed ~10x per
+	// second by the source. Transient: never stored in presets. Shows the
+	// raw payload regardless of the accept toggles above.
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Rate"))
+	FString LiveStatus;
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Subjects"))
+	FString LiveSubjects;
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Position"))
+	FString LivePosition;
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Rotation"))
+	FString LiveRotation;
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Optics"))
+	FString LiveOptics;
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Timecode"))
+	FString LiveTimecode;
+
+	UPROPERTY(VisibleAnywhere, Transient, Category = "Live Data", meta = (DisplayName = "Lens"))
+	FString LiveLens;
+
 	// Dropdown value meaning "receive on every adapter"
 	static const FString AllAdaptersOption;
 

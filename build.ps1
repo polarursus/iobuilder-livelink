@@ -290,7 +290,23 @@ try {
     Write-Host ''
     $ans = Read-Host "Install as engine plugin into UE $($selected.Version)? (requires admin) [y/N]"
     if ($ans -match '^(y|yes)$') {
-        Install-EnginePlugin -Engine $selected -StagingDir $stagingDir
+        # Copying into the engine fails while the Unreal Editor holds locks
+        # on the installed plugin files - offer a retry instead of aborting.
+        while ($true) {
+            try {
+                Install-EnginePlugin -Engine $selected -StagingDir $stagingDir
+                break
+            } catch {
+                Write-Host ''
+                Write-Host "Install failed: $_" -ForegroundColor Red
+                Write-Host 'If the Unreal Editor (or another process) is using the plugin files, close it first.' -ForegroundColor Yellow
+                $retry = Read-Host 'Retry install? [Y/n]'
+                if ($retry -match '^(n|no)$') {
+                    Write-Host 'Engine plugin installation skipped - the zip artifact is still available.' -ForegroundColor Yellow
+                    break
+                }
+            }
+        }
     } else {
         Write-Host 'Skipping engine plugin installation.'
     }
