@@ -269,15 +269,17 @@ void FIOBuilderLiveLinkSource::InitializeSettings(ULiveLinkSourceSettings* Setti
 	}
 
 	ApplyAcceptFromSettings();
+	ApplyBufferingFromSettings();
 	ApplyConnectionFromSettings();
 }
 
 void FIOBuilderLiveLinkSource::OnSettingsChanged(ULiveLinkSourceSettings* Settings, const FPropertyChangedEvent& PropertyChangedEvent)
 {
-	// Accept toggles apply immediately; the connection fields wait for the
-	// Apply Connection button so half-edited addresses never restart the
-	// receiver.
+	// Accept toggles and buffering apply immediately; the connection fields
+	// wait for the Apply Connection button so half-edited addresses never
+	// restart the receiver.
 	ApplyAcceptFromSettings();
+	ApplyBufferingFromSettings();
 }
 
 void FIOBuilderLiveLinkSource::ApplyAcceptFromSettings()
@@ -293,6 +295,52 @@ void FIOBuilderLiveLinkSource::ApplyAcceptFromSettings()
 		Accept = SourceSettings->ToAccept();
 	}
 	bResubmitStaticData = true;
+}
+
+void FIOBuilderLiveLinkSource::ApplyBufferingFromSettings()
+{
+	UIOBuilderLiveLinkSourceSettings* SourceSettings = SavedSourceSettings.Get();
+	if (SourceSettings == nullptr)
+	{
+		return;
+	}
+
+	if (!SourceSettings->bBufferingEnabled)
+	{
+		// Restore the stock LiveLink buffer defaults.
+		SourceSettings->BufferSettings.MaxNumberOfFrameToBuffered = 10;
+		SourceSettings->BufferSettings.TimecodeFrameOffset = 0.0f;
+		SourceSettings->BufferSettings.EngineTimeOffset = 0.0f;
+		return;
+	}
+
+	SourceSettings->BufferSettings.MaxNumberOfFrameToBuffered = SourceSettings->BufferDepthFrames;
+
+	// Shift evaluation into the past by N data frames so the requested
+	// frame is always fully received even when a datagram lands right on
+	// the genlock edge. The engine-time offset needs seconds, so the
+	// measured packet rate is used (25 Hz assumed until the first
+	// measurement).
+	if (SourceSettings->EvaluationDelayFrames > 0)
+	{
+		double Rate;
+		{
+			FScopeLock Lock(&ClientCS);
+			Rate = MeasuredPacketsPerSecond;
+		}
+		if (Rate < 1.0)
+		{
+			Rate = 25.0;
+		}
+
+		SourceSettings->BufferSettings.TimecodeFrameOffset = -(float)SourceSettings->EvaluationDelayFrames;
+		SourceSettings->BufferSettings.EngineTimeOffset = -(float)(SourceSettings->EvaluationDelayFrames / Rate);
+	}
+	else
+	{
+		SourceSettings->BufferSettings.TimecodeFrameOffset = 0.0f;
+		SourceSettings->BufferSettings.EngineTimeOffset = 0.0f;
+	}
 }
 
 void FIOBuilderLiveLinkSource::ApplyConnectionFromSettings()
@@ -793,8 +841,9 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 	if (bPushLiveData)
 	{
 		const double Elapsed = FMath::Max(NowSeconds - LastLiveDataPushTime, 0.001);
+		const double PacketsPerSecond = LivePacketCount / Elapsed;
 		FString LiveStatus = FString::Printf(TEXT("%.0f packets/s  |  %.1f KB/s"),
-			LivePacketCount / Elapsed, LiveByteCount / Elapsed / 1024.0);
+			PacketsPerSecond, LiveByteCount / Elapsed / 1024.0);
 		LivePacketCount = 0;
 		LiveByteCount = 0;
 		LastLiveDataPushTime = NowSeconds;
@@ -802,6 +851,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 		TWeakObjectPtr<UIOBuilderLiveLinkSourceSettings> WeakSettings;
 		{
 			FScopeLock Lock(&ClientCS);
+			MeasuredPacketsPerSecond = PacketsPerSecond;
 			WeakSettings = SavedSourceSettings;
 		}
 

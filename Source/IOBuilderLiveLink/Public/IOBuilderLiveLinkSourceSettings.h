@@ -54,6 +54,23 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Accept from IO Builder", meta = (DisplayName = "Lens (Distortion)"))
 	bool bAcceptLensSubjects = true;
 
+	// Master switch: when off, the stock LiveLink buffer defaults are
+	// restored and the fields below are ignored.
+	UPROPERTY(EditAnywhere, Category = "Buffering", meta = (DisplayName = "Enable Buffering Control"))
+	bool bBufferingEnabled = true;
+
+	// How many received frames the LiveLink client keeps for evaluation.
+	// Deeper buffer = more headroom against arrival jitter.
+	UPROPERTY(EditAnywhere, Category = "Buffering", meta = (DisplayName = "Buffer Depth (Frames)", ClampMin = 2, ClampMax = 120, EditCondition = "bBufferingEnabled"))
+	int32 BufferDepthFrames = 30;
+
+	// Evaluate this many frames behind the engine clock so the requested
+	// frame is always fully received - prevents starvation when datagrams
+	// arrive right on the genlock edge. Adds that many frames of latency.
+	// 0 clears the offsets.
+	UPROPERTY(EditAnywhere, Category = "Buffering", meta = (DisplayName = "Evaluation Delay (Frames)", ClampMin = 0, ClampMax = 10, EditCondition = "bBufferingEnabled"))
+	int32 EvaluationDelayFrames = 1;
+
 	// Read-only realtime readout of the incoming stream, refreshed ~10x per
 	// second by the source. Transient: never stored in presets. Shows the
 	// raw payload regardless of the accept toggles above.

@@ -86,6 +86,10 @@ private:
 	// static-data re-push. Game thread only.
 	void ApplyAcceptFromSettings();
 
+	// Writes the genlock-safe buffer depth and evaluation offsets into the
+	// LiveLink client buffer settings. Game thread only.
+	void ApplyBufferingFromSettings();
+
 	// Validates the connection fields (invalid values revert to the live
 	// ones) and reopens the socket when they changed. Fired by the Apply
 	// Connection button and on preset load. Game thread only.
@@ -124,6 +128,11 @@ private:
 	double LastLiveDataPushTime = 0.0;
 	int32 LivePacketCount = 0;
 	int64 LiveByteCount = 0;
+
+	// Last measured packet rate, written on the receiver thread and read
+	// on the game thread for the evaluation-delay offset (guarded by
+	// ClientCS)
+	double MeasuredPacketsPerSecond = 0.0;
 
 	// Set when Accept changed: the receiver thread clears
 	// EncounteredSubjects so static data is re-pushed with fresh flags

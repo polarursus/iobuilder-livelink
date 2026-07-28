@@ -148,6 +148,22 @@ function New-PluginZip {
     Compress-Archive -Path $StagingDir -DestinationPath $ZipPath -CompressionLevel Optimal
 }
 
+function Copy-ToolsIntoStaging {
+    param($StagingDir)
+    $toolsDir  = Join-Path $StagingDir 'Tools'
+    $toolFiles = @('nic-lowlatency.ps1', 'nic-lowlatency.bat')
+    New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+    foreach ($file in $toolFiles) {
+        $src = Join-Path $RepoRoot $file
+        if (-not (Test-Path $src)) {
+            Write-Host "  $file not found next to build.ps1 - skipped" -ForegroundColor Yellow
+            continue
+        }
+        Copy-Item -Path $src -Destination $toolsDir -Force
+        Write-Host "  Tools\$file"
+    }
+}
+
 # ----- install as engine plugin (UAC) ---------------------------------------
 
 function Get-ExistingEngineInstalls {
@@ -281,6 +297,9 @@ try {
 
     Invoke-PluginBuild      -Engine $selected -StagingDir $stagingDir
     Set-OutputEngineVersion -StagingDir $stagingDir -EngineVersion $selected.Version
+
+    Write-Host 'Bundling operator tools into the plugin:'
+    Copy-ToolsIntoStaging -StagingDir $stagingDir
 
     Write-Section 'Packaging zip'
     Write-Host "Zip: $zipPath"
