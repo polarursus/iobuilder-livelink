@@ -1,41 +1,42 @@
+## Supported Unreal Engine versions
+
+One source tree builds for all supported engines. Verified builds:
+**UE 5.5, 5.6, 5.7, 5.8**. UE 5.3 and 5.4 were supported earlier but were not re-tested after the 5.8 fix.
+
+> UE 5.8 changed `FJsonObject` keys from `FString` to `UE::FSharedString`.
+> The source iterates JSON fields with `auto` so it compiles on both the old
+> and the new key type. Keep it that way when touching JSON parsing code.
+
 ## Installation
 
-### Prerequisites 
-Before you start, ensure that you have Visual Studio Community Edition installed corresponding to your Unreal Engine Version.
+### Prerequisites
+Before you start, ensure that you have Visual Studio installed with the C++
+toolchain matching your Unreal Engine version.
 
-- **Follow Unreal Engine Official Documentation about the Installation.** 
+- **Follow the Unreal Engine official documentation for the setup:**
+  [Setting up Visual Studio for Unreal Engine](https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-visual-studio-development-environment-for-cplusplus-projects-in-unreal-engine)
 
     > Note: You don't need to do the "Recommended Settings" part!
 
-  - **Unreal Engine 4.27**: 
-    [Official Documentation](https://docs.unrealengine.com/4.27/en-US/ProductionPipelines/DevelopmentSetup/VisualStudioSetup/)
-
-  - **Unreal Engine 5.3**: 
-    [Official Documentation](https://docs.unrealengine.com/5.3/en-US/setting-up-visual-studio-development-environment-for-cplusplus-projects-in-unreal-engine/)
-
-  - **Unreal Engine 5.4**: 
-    [Official Documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-visual-studio-development-environment-for-cplusplus-projects-in-unreal-engine?application_version=5.4)
-
-  - **Tip**: You can select your exact engine version on the Documentation page (top left corner).
+  - **Tip**: You can select your exact engine version on the documentation page (top left corner).
 
 ### Build the Plugin
 
-1. Edit `build.bat` and set the following paths:
+1. Run `build.bat` (it launches `build.ps1`).
+2. Pick an engine from the list of detected Unreal Engine installations
+   (Epic Launcher installs and `UE_x.y` folders under the usual
+   `Epic Games` roots).
+3. The plugin is built with UAT and written to
+   `%USERPROFILE%\Documents\IOBuilderLiveLink_Builds\IOBuilderLiveLink_v<version>_UE<engine>`,
+   plus a zip of the same name. The NIC low-latency tools are bundled into
+   the plugin's `Tools` folder.
+4. Optionally answer `y` to install it as an engine plugin
+   (`Engine\Plugins\Marketplace\IOBuilderLiveLink`). This needs administrator
+   rights (UAC prompt). Close the Unreal Editor first, or use the retry
+   prompt if the copy fails because files are locked.
 
-    - `UE_PATH`: Specify Unreal Engine's folder.
-    - `OUTPUT_PATH`: Specify the Output folder, e.g., `[Your Unreal Project Path]\Plugins`.
-
-    **Example:**
-    ```
-    UE_PATH=C:\Program Files\Epic Games\UE_5.3
-    PLUGIN_PATH=C:\PluginOutput
-    ```
-
-2. Run `build.bat`
-
-    - Execute the `build.bat` file. Allow some time for the Plugin to be built.
-
-    > Note: You might need Administrator rights depending on the accessed paths
+> Note: keep the build output on a short path. Very long paths (over 260
+> characters) make UBT fail with `OtherCompilationError`.
 
 ## Lens distortion (optional)
 

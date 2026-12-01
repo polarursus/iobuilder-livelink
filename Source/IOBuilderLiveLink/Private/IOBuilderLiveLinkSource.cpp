@@ -613,7 +613,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 	FQualifiedFrameTime SceneTime;
 	if (LocalAccept.bTimecode)
 	{
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& JsonField : JsonObject->Values)
+		for (const auto& JsonField : JsonObject->Values) // key type is FString pre-5.8, UE::FSharedString in 5.8+
 		{
 			const TSharedPtr<FJsonObject> SubjectObject = JsonField.Value->AsObject();
 			if (SubjectObject.IsValid() && TryParseTimecode(SubjectObject, SceneTime))
@@ -624,7 +624,7 @@ void FIOBuilderLiveLinkSource::HandleReceivedData(ILiveLinkClient* InClient, con
 		}
 	}
 
-	for (TPair<FString, TSharedPtr<FJsonValue>>& JsonField : JsonObject->Values)
+	for (const auto& JsonField : JsonObject->Values) // key type is FString pre-5.8, UE::FSharedString in 5.8+
 	{
 		FName SubjectName(*JsonField.Key);
 		const TSharedPtr<FJsonObject> SubjectObject = JsonField.Value->AsObject();
